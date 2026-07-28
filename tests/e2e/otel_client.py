@@ -19,15 +19,19 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass
+from typing import Protocol
 
 import pytest
 from pydantic import BaseModel, ConfigDict, Field
 
-from e2e_config import OTEL_QUERY_URL, POLL_INTERVAL, POLL_TIMEOUT
-from e2e_http import URL, NoBody, Success, get
+from e2e_config import OTEL_QUERY_URL, OTEL_SERVICE_NAME, POLL_INTERVAL, POLL_TIMEOUT
+from e2e_http import URL, NoBody, Result, Success, get
 
-#: OTEL resource service.name the proxy exports under (OTEL_SERVICE_NAME default).
-JAEGER_SERVICE = "litellm"
+#: OTEL resource service.name the proxy exports under (its OTEL_SERVICE_NAME).
+#: Deployment-specific, so it follows E2E_OTEL_SERVICE_NAME rather than being
+#: pinned here - the stage cluster runs two gateways under different names
+#: against one Jaeger, and querying the wrong one returns no traces at all.
+JAEGER_SERVICE = OTEL_SERVICE_NAME
 #: Span tag carrying the request's x-litellm-call-id (stamped on the gen-AI span).
 CALL_ID_TAG = "litellm.call_id"
 
@@ -96,15 +100,36 @@ def _settled(trace: JaegerTrace, names: set[str], prefixes: set[str]) -> bool:
     )
 
 
+class TracesPageGetter(Protocol):
+    """The one HTTP call this reader makes, as a seam for tests.
+
+    Narrowed to the traces-page response rather than mirroring ``e2e_http.get``'s
+    full generic signature, since that is all this reader ever asks for.
+    """
+
+    def __call__(
+        self,
+        url: URL,
+        *,
+        headers: BaseModel,
+        params: BaseModel,
+        response_type: type[JaegerTracesPage],
+        timeout: float,
+    ) -> Result[JaegerTracesPage]: ...
+
+
 @dataclass(frozen=True, slots=True)
 class OtelReader:
     query_url: str
+    #: Injected so the query construction can be asserted without a live Jaeger
+    #: and without monkeypatching this module; production callers take the default.
+    get_fn: TracesPageGetter = get
 
     def traces_for_call(self, call_id: str) -> list[JaegerTrace]:
         """Every trace holding a span tagged with this call id. Jaeger matches
         spans server-side and returns their full traces; more than one hit for
         one call IS the split-trace bug, so this never collapses to one."""
-        result = get(
+        result = self.get_fn(
             URL(f"{self.query_url}/api/traces"),
             headers=NoBody(),
             params=_TracesQuery(service=JAEGER_SERVICE, tags=json.dumps({CALL_ID_TAG: call_id})),

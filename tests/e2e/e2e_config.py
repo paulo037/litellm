@@ -46,6 +46,15 @@ LINEAR_STORAGE_STATE = os.environ.get("E2E_LINEAR_STORAGE_STATE", "")
 # read exported spans back through it.
 OTEL_QUERY_URL = os.environ.get("E2E_OTEL_QUERY_URL", "http://localhost:16686").rstrip("/")
 
+# service.name the proxy under test exports spans under (its OTEL_SERVICE_NAME).
+# Jaeger's query API filters by service, so this has to match the deployment or
+# every trace read-back comes back empty - which reads as "the span never
+# arrived" rather than "we queried the wrong service". Defaults to the compose
+# stack's value; override where the proxy sets a different one (the stage cluster
+# runs a second gateway in the litellm-rust namespace exporting as
+# `litellm-rust` into the same Jaeger).
+OTEL_SERVICE_NAME = os.environ.get("E2E_OTEL_SERVICE_NAME", "litellm")
+
 # Real-DataDog read-back (no local sink - destination fakes cannot be deployed
 # on the cluster): the proxy delivers with DD_API_KEY as in production, and the
 # tests read ingested events back through the DataDog Logs Search API, which
