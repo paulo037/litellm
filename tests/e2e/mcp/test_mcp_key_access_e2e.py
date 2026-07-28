@@ -31,8 +31,8 @@ def _key(client: McpClient, resources: ResourceManager, *, mcp_servers: list[str
 
 
 def _assert_registered(client: McpClient, server_id: str) -> None:
-    registered = {row.server_id for row in client.registered_servers()}
-    assert server_id in registered, f"registered server {server_id} absent from /v1/mcp/server: {registered}"
+    """The server is listed on /v1/mcp/server, once the data plane has caught up."""
+    client.await_registered(server_id)
 
 
 class TestMcpKeyWithoutAccessIsDenied:

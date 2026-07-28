@@ -87,37 +87,6 @@ class McpToolsListResponse(BaseModel):
         return None
 
 
-class BlockedWordSpec(BaseModel):
-    keyword: str
-    action: str = "BLOCK"
-
-
-class ContentFilterMcpParams(BaseModel):
-    """litellm_content_filter params scoped to the MCP tool-call hook. mode is
-    pre_mcp_call because a pre_call config silently no-ops on the tools/call path
-    (the event type is rewritten to pre_mcp_call for call_mcp_tool), and default_on
-    is required there because per-key/request guardrail selection is dropped from
-    the synthetic MCP request the hook sees."""
-
-    guardrail: str = "litellm_content_filter"
-    mode: str = "pre_mcp_call"
-    default_on: bool = True
-    blocked_words: list[BlockedWordSpec]
-
-
-class GuardrailSpecBody(BaseModel):
-    guardrail_name: str
-    litellm_params: ContentFilterMcpParams
-
-
-class GuardrailCreateBody(BaseModel):
-    guardrail: GuardrailSpecBody
-
-
-class GuardrailCreateResponse(BaseModel):
-    guardrail_id: str
-
-
 class McpCallToolBody(BaseModel):
     name: str
     arguments: dict[str, McpToolArg]
@@ -195,6 +164,28 @@ class McpClient:
             )
         ).root
 
+    def await_registered(self, server_id: str) -> None:
+        """Block until `server_id` is listed, or fail at poll_timeout.
+
+        POST /v1/mcp/server is a control-plane write. In a split deployment the
+        listing is served by the data plane, which only sees the new row on its
+        next DB reload, so a read issued the instant registration returns comes
+        back without it. Measured at ~9s against a live proxy: the control plane
+        lists it immediately, the data plane lags.
+        """
+        deadline = time.monotonic() + self.proxy.poll_timeout
+        while True:
+            listed = {row.server_id for row in self.registered_servers()}
+            if server_id in listed:
+                return
+            if time.monotonic() >= deadline:
+                raise AssertionError(
+                    f"registered server {server_id} never appeared in /v1/mcp/server within "
+                    f"{self.proxy.poll_timeout}s (control/data-plane propagation); "
+                    f"listed={listed}"
+                )
+            time.sleep(self.proxy.poll_interval)
+
     def generate_key(
         self,
         *,
@@ -248,35 +239,6 @@ class McpClient:
                     f"the key's grant was not applied); last tools/list: {result}"
                 )
             time.sleep(self.proxy.poll_interval)
-
-    def register_mcp_content_filter(self, *, name: str, blocked_keyword: str) -> str:
-        """Register a default-on content-filter guardrail that runs on the MCP
-        tool-call hook (pre_mcp_call) and blocks a single keyword. The keyword is
-        unique per test, so default_on only ever intercepts this test's own
-        banned tool call on the shared proxy."""
-        return unwrap(
-            self.proxy.transport.post(
-                "/guardrails",
-                headers=self.proxy.transport.master,
-                json=GuardrailCreateBody(
-                    guardrail=GuardrailSpecBody(
-                        guardrail_name=name,
-                        litellm_params=ContentFilterMcpParams(
-                            blocked_words=[BlockedWordSpec(keyword=blocked_keyword)],
-                        ),
-                    )
-                ),
-                response_type=GuardrailCreateResponse,
-            )
-        ).guardrail_id
-
-    def delete_guardrail(self, guardrail_id: str) -> None:
-        _ = self.proxy.transport.delete(
-            f"/guardrails/{guardrail_id}",
-            headers=self.proxy.transport.master,
-            json=NoBody(),
-            response_type=NoBody,
-        )
 
     def call_tool(
         self,
